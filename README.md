@@ -44,3 +44,17 @@ A high-performance, from-scratch in-memory key-value data store built in C++17. 
 mkdir build && cd build
 cmake ..
 make
+Execution
+Bash
+./spawn_redis_server
+Testing with redis-cli
+Open a separate terminal and connect using the official Redis client:
+
+Bash
+redis-cli -p 6379 PING
+redis-cli -p 6379 SET user:101 "Sachith"
+redis-cli -p 6379 GET user:101
+📊 Benchmarks & Performance
+Throughput: Sustained high baseline throughput under redis-benchmark execution.
+
+Latency: Sub-millisecond p99 response times across concurrent GET/SET operations.
