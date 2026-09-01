@@ -1,0 +1,3 @@
+{
+  "dependencies": ["asio", "gtest", "pthreads"]
+}
