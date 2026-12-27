@@ -1,216 +1,91 @@
 # RESP-Compatible In-Memory Key-Value Store (C++)
 
-A high-performance, from-scratch in-memory key-value data store built in **C++17**. The system implements raw **POSIX TCP socket handling** and parses the **REdis Serialization Protocol (RESP)**, making it compatible with standard `redis-cli` clients.
+A learning-oriented Redis-compatible server implemented using C++ and POSIX TCP sockets. It accepts RESP requests from standard Redis clients and stores key/value pairs in memory.
 
----
+## What is implemented
 
-## 🏗️ Architecture & Core Mechanics
+- POSIX TCP listener on port 6379 with a detached thread per connection.
+- Per-client input buffer for incomplete RESP messages and parsing multiple commands from accumulated data.
+- A RESP parser and command dispatcher with synchronized access to a hash-map-backed store.
+- Conditional writes and lazy key expiry in the running server; a separate `KVStore` class also provides shared/exclusive locking, removal and expiry cleanup.
+- Unit tests using GoogleTest and end-to-end test files for Redis clients.
 
-### 1. POSIX Socket I/O Multiplexing
+| Command | Example |
+| --- | --- |
+| `PING` | `redis-cli PING` |
+| `ECHO` | `redis-cli ECHO hello` |
+| `SET` | `redis-cli SET mykey hello` |
+| `SET ... PX` | `redis-cli SET session active PX 60000` |
+| `SET ... NX` | `redis-cli SET mykey value NX` |
+| `GET` | `redis-cli GET mykey` |
 
-- **Event-Driven Concurrency:** Utilizes non-blocking TCP sockets to handle concurrent client connections efficiently without the thread context-switching overhead of a multi-threaded model.
-- **Protocol Parser:** Custom binary and text parser for the RESP specification, supporting simple strings, bulk strings, integers, and arrays.
-
-### 2. Dual Key Expiration Strategy
-
-- **Lazy Evaluation:** Checks key TTLs dynamically during `GET` or lookup requests to immediately evict expired keys on access.
-- **Active Periodic Sampling:** Runs a background execution loop that samples random keys with assigned TTLs, evicting expired keys automatically to prevent memory accumulation from dormant data.
-
-### 3. State Persistence (Append-Only File)
-
-- **AOF Logging:** Logs write mutations asynchronously to an Append-Only File (`appendonly.aof`) to minimize blocking write paths.
-- **State Recovery:** Replays sequential commands from the log file upon process reboot to restore the in-memory state.
-
----
-
-## ⚡ Supported Commands
-
-| Command | Description | Example |
-|---|---|---|
-| `PING` | Tests server connection | `PING` → `+PONG` |
-| `SET` | Stores a key-value pair with optional TTL | `SET mykey "hello" EX 60` |
-| `GET` | Retrieves the value of a key | `GET mykey` |
-| `DEL` | Deletes a specified key | `DEL mykey` |
-| `EXPIRE` | Sets an explicit timeout on a key | `EXPIRE mykey 120` |
-| `TTL` | Checks remaining time-to-live | `TTL mykey` |
-
----
-
-## 🏗️ System Architecture
+## Architecture
 
 ```text
-Client (redis-cli)
-        │
-        │ TCP / RESP Protocol
-        ▼
-┌────────────────────────────────────────────────────────┐
-│ POSIX Non-Blocking Sockets & I/O Multiplexing          │
-└───────────────────────┬────────────────────────────────┘
-                        │
-                        ▼
-┌────────────────────────────────────────────────────────┐
-│ RESP Protocol Parser & Command Router                  │
-└───────────────────────┬────────────────────────────────┘
-                        │
-                        ▼
-┌────────────────────────────────────────────────────────┐
-│ In-Memory Data Store                                   │
-│ Hash Map + TTL Indices                                 │
-│                                                        │
-│  ├─ Lazy Expiration                                    │
-│  │    └─ Expiration check during key access            │
-│  │                                                     │
-│  └─ Active Expiration                                  │
-│       └─ Periodic background key sampling              │
-└───────────────────────┬────────────────────────────────┘
-                        │
-                        │ Write Mutations
-                        ▼
-┌────────────────────────────────────────────────────────┐
-│ Append-Only File (AOF) Persistence Engine              │
-└────────────────────────────────────────────────────────┘
+redis-cli
+    | TCP / RESP
+    v
+POSIX socket listener
+    |
+    v
+Per-client thread + input buffer
+    |
+    v
+RESP parser -> Command dispatcher
+    |
+    v
+Shared in-memory hash map + mutex + lazy expiry
 ```
 
----
+### Source map
 
-## 🛠️ Building & Running
+- [Server.cpp](src/Server.cpp): TCP listener, connections and request buffering.
+- [resp_parser.cpp](src/resp_parser.cpp): RESP parsing.
+- [handle_command.cpp](src/handle_command.cpp): command handling and synchronized store access.
+- [kv_store.cpp](src/kv_store.cpp): separate reader/writer-lock KVStore abstraction.
+- [src/tests](src/tests): unit tests; [tests](tests): client integration tests.
 
-### Prerequisites
+## Build & run
 
-Make sure you have:
-
-- **C++17** compliant compiler (`g++` or `clang`)
-- **CMake 3.13+**
-- `redis-cli` for testing
-
-### Compilation
+Use a Linux/POSIX environment (or WSL), a C++23-compatible compiler, CMake 3.13+, vcpkg (with `VCPKG_ROOT` configured), and `redis-cli`.
 
 ```bash
-mkdir build
-cd build
-cmake ..
-make
+git clone https://github.com/sachith50/redis-from-scratch-cpp.git
+cd redis-from-scratch-cpp
+cmake -B build -S . -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake"
+cmake --build build
+./build/redis-server
 ```
 
-### Execution
-
-```bash
-./spawn_redis_server
-```
-
-The server will start listening for Redis-compatible client connections.
-
----
-
-## 🧪 Testing with `redis-cli`
-
-Open a separate terminal and connect to the server:
+In a second terminal:
 
 ```bash
 redis-cli -p 6379 PING
+redis-cli -p 6379 SET mykey hello
+redis-cli -p 6379 GET mykey
+redis-cli -p 6379 SET session active PX 60000
+redis-cli -p 6379 GET session
 ```
 
-Expected response:
-
-```text
-PONG
-```
-
-### Set a key
+## Tests & evaluation
 
 ```bash
-redis-cli -p 6379 SET user:101 "Sachith"
+ctest --test-dir build --output-on-failure
 ```
 
-### Get a key
+The repository also provides JavaScript integration tests documented in [tests/README.md](tests/README.md). A benchmark report with hardware, workload, connection count, throughput and p99 latency would be a valuable next step; this README does not claim measured performance without that evidence.
 
-```bash
-redis-cli -p 6379 GET user:101
-```
+## Current limitations and roadmap
 
-### Set a key with expiration
+The public version uses **blocking socket I/O and thread-per-client concurrency**, rather than epoll or a non-blocking event loop. Expired values are removed lazily on access in the command path; background expiry sampling and append-only persistence are not integrated into this server version. It implements a small Redis command subset rather than full compatibility.
 
-```bash
-redis-cli -p 6379 SET session:101 "active" EX 60
-```
+Planned extensions:
 
-### Check TTL
+- epoll/poll-based I/O multiplexing and connection pipelining.
+- Active expiration and append-only log persistence with replay and durability testing.
+- Additional commands (including DEL, EXPIRE, TTL), authentication, automated benchmarks and Docker deployment.
+- Stronger handling of malformed requests and production resource limits.
 
-```bash
-redis-cli -p 6379 TTL session:101
-```
+## Author and context
 
----
-
-## 📊 Benchmarks & Performance
-
-The implementation is designed for low-latency request processing and efficient concurrent connection handling.
-
-- **Throughput:** Sustained high baseline throughput under `redis-benchmark` execution.
-- **Latency:** Sub-millisecond p99 response times across concurrent `GET`/`SET` operations.
-
-> Benchmark values can vary depending on hardware, workload, connection count, and system configuration.
-
----
-
-## 🔑 Key Engineering Concepts
-
-This project demonstrates practical understanding of:
-
-- TCP/IP networking
-- POSIX sockets
-- Non-blocking I/O
-- I/O multiplexing
-- Event-driven server architecture
-- RESP protocol parsing
-- Hash-map based storage
-- TTL and key expiration
-- Background maintenance tasks
-- Append-Only File persistence
-- Crash/state recovery
-- C++17 systems programming
-
----
-
-## 📌 Project Highlights
-
-### From-Scratch Implementation
-
-The core server functionality is implemented directly using **C++ and POSIX networking primitives**, rather than relying on an existing Redis server implementation.
-
-### Redis Client Compatibility
-
-Because the server understands the **RESP protocol**, standard Redis clients such as `redis-cli` can communicate with it.
-
-### Memory Management
-
-The combination of **lazy expiration** and **active expiration sampling** prevents expired keys from unnecessarily remaining in memory when they are no longer accessed.
-
-### Persistence
-
-The **AOF mechanism** provides a simple durability layer by recording mutations and replaying them during startup.
-
----
-
-## 🚀 Future Improvements
-
-Potential extensions include:
-
-- Additional Redis commands
-- More advanced data structures
-- Improved AOF durability guarantees
-- Snapshot-based persistence
-- Connection authentication
-- More sophisticated expiration scheduling
-- Multi-threaded worker pools
-- Connection pipelining
-- Comprehensive automated benchmarks
-- Docker-based deployment
-
----
-
-## 👨‍💻 Author
-
-**Sachith Kanwa**
-
-Focused on **Systems Software, Networking, Low-Level Engineering, and Performance Tuning**.
+Sachith Kanwa — systems software and networking learning project. The repository includes CodeCrafters challenge scaffolding.
